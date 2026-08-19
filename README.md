@@ -14,6 +14,7 @@
   * precipitation amount and probability
   * humidity
 * unit systems: `metric`, `imperial`, `si`, `metric-ms`
+* forecast model selection on backends which support it (`--model`, currently `open-meteo`)
 * disk caching of weather data with configurable TTL (`--cache-ttl`)
 * multi language support
 * config file for default location which can be overridden by commandline
@@ -68,7 +69,12 @@ __[Open-Meteo](https://open-meteo.com/)__ — free, no API key required:
 ```
 backend=openmeteo
 location=New York
+model=ecmwf_ifs025
 ```
+Open-Meteo can serve any of its [weather models](https://open-meteo.com/en/docs/model-updates).
+Set `model=` in the config file or pass `--model`, e.g.
+`wego -b openmeteo --model ncep_hrrr_conus`. Leave it empty for Open-Meteo's own
+default (`best_match`).
 
 __[SMHI](https://www.smhi.se/)__ — free, no API key required (Sweden and surrounding areas):
 ```
@@ -119,6 +125,24 @@ __JSON file__ — read weather data from a local JSON file (useful for testing o
 backend=json
 location=/path/to/weather.json
 ```
+
+### Forecast models
+
+Some backends can serve more than one numerical weather model. Pick one with the
+global `--model` flag (`-m` for short) or by setting `model=…` in `wegorc`:
+
+```shell
+wego --backend openmeteo --model ncep_hrrr_conus
+```
+
+The value is forwarded to the backend's API untouched, so models newly published
+by a provider work without updating wego. Only one model at a time is supported.
+
+Currently only the `open-meteo` backend supports this. Selecting a model on any
+other backend is an error rather than a silent no-op, so remember to clear the
+`model=` line from your config file when you switch backends.
+
+Note the man page is `--man`, not `-m`.
 
 ## Frontends
 

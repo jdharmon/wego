@@ -75,8 +75,8 @@ func resolveConfigPath() (string, error) {
 	return xdgPath, nil
 }
 
-func cacheFilePath(backend, location string, numdays int) string {
-	key := fmt.Sprintf("%s|%s|%d", backend, location, numdays)
+func cacheFilePath(backend, location, model string, numdays int) string {
+	key := fmt.Sprintf("%s|%s|%s|%d", backend, location, model, numdays)
 	hash := sha256.Sum256([]byte(key))
 	return filepath.Join(os.TempDir(), fmt.Sprintf("wego-cache-%x.json", hash))
 }
@@ -159,6 +159,8 @@ func main() {
 	flag.StringVar(selectedBackend, "b", "openweathermap", "`BACKEND` to be used (shorthand)")
 	selectedFrontend := flag.String("frontend", "ascii-art-table", "`FRONTEND` to be used")
 	flag.StringVar(selectedFrontend, "f", "ascii-art-table", "`FRONTEND` to be used (shorthand)")
+	model := flag.String("model", "", "forecast `MODEL` to request from the backend.\n    \tEmpty means the backend default. Only some backends support this (e.g. openmeteo).")
+	flag.StringVar(model, "m", "", "forecast `MODEL` to request from the backend (shorthand)")
 	flag.Bool("man", false, "Generate man page and print to stdout")
 	cacheTTL := flag.Duration("cache-ttl", time.Hour, "`DURATION` to cache weather data on disk (0 to disable)")
 
@@ -177,7 +179,8 @@ func main() {
 				WithLongDescription("wego is a weather client for the terminal that shows "+
 					"the current and forecasted weather conditions using various backends.\n"+
 					"Configuration is stored in a config file and can also be provided via command-line flags.\n"+
-					"A backend API key is required for most backends.").
+					"A backend API key is required for most backends.\n"+
+					"Some backends can serve more than one forecast model; use -model to pick one.").
 				WithSection("Configuration", "wego looks for its configuration file in the following order: "+
 					"1. $WEGORC environment variable. "+
 					"2. $XDG_CONFIG_HOME/wego/wegorc (or the OS equivalent via os.UserConfigDir). "+
@@ -223,8 +226,20 @@ func main() {
 		log.Fatalf("Could not find selected backend \"%s\"", *selectedBackend)
 	}
 
+	// apply the selected forecast model, if the backend supports one
+	if *model != "" {
+		mb, ok := be.(iface.ModelBackend)
+		if !ok {
+			log.Fatalf("Backend \"%s\" does not support forecast model selection, but model \"%s\" was requested. "+
+				"Drop the -model flag or remove the model= line from your config file.", *selectedBackend, *model)
+		}
+		if err := mb.SetModel(*model); err != nil {
+			log.Fatalf("Backend \"%s\" rejected forecast model \"%s\": %v", *selectedBackend, *model, err)
+		}
+	}
+
 	var r iface.Data
-	cachePath := cacheFilePath(*selectedBackend, *location, *numdays)
+	cachePath := cacheFilePath(*selectedBackend, *location, *model, *numdays)
 	if *cacheTTL > 0 {
 		if cached, hit := loadCache(cachePath); hit {
 			r = cached

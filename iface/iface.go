@@ -169,6 +169,28 @@ type Backend interface {
 	Fetch(location string, numdays int) Data
 }
 
+// ModelBackend is an optional interface a Backend may implement if the weather
+// service behind it supports selecting a specific numerical forecast model
+// (e.g. "ecmwf_ifs025" or "ncep_hrrr_conus" for Open-Meteo).
+//
+// The model name is passed through verbatim, exactly as the user typed it on
+// the command line or wrote it in the config file. wego deliberately keeps no
+// list of known models, so models newly offered by a provider work without a
+// wego release. Implementations should only return an error for problems they
+// can detect locally; unknown model names are left for the remote API to
+// reject.
+//
+// SetModel is called once, after flag parsing and before Fetch, and only when
+// the user actually asked for a model. Selecting a model with a Backend which
+// does not implement ModelBackend is a fatal error.
+type ModelBackend interface {
+	Backend
+
+	// SetModel selects the forecast model to use for subsequent Fetch calls.
+	// An empty string means the provider's own default.
+	SetModel(model string) error
+}
+
 type Frontend interface {
 	Setup()
 	Render(weather Data, unitSystem UnitSystem)

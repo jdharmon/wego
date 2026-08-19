@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 type openmeteoConfig struct {
 	apiKey string
 	debug  bool
+	model  string
 }
 
 type curCond struct {
@@ -111,6 +113,19 @@ func (opmeteo *openmeteoConfig) Setup() {
 	flag.BoolVar(&opmeteo.debug, "openmeteo-debug", false, "openmeteo backend: print raw requests and responses")
 }
 
+// SetModel implements iface.ModelBackend. The value is passed on to the
+// Open-Meteo API as its "models" parameter without validation, see
+// https://open-meteo.com/en/docs/model-updates for the available models.
+func (opmeteo *openmeteoConfig) SetModel(model string) error {
+	// Open-Meteo suffixes every response field with the model name when more
+	// than one model is requested, which the response structs cannot decode.
+	if strings.Contains(model, ",") {
+		return fmt.Errorf("only a single model is supported, got %q", model)
+	}
+	opmeteo.model = model
+	return nil
+}
+
 func (opmeteo *openmeteoConfig) parseDaily(dailyInfo Hourly) []iface.Day {
 	var forecast []iface.Day
 	var day *iface.Day
@@ -160,14 +175,9 @@ func parseCurCond(current curCond) (ret iface.Cond) {
 
 }
 
-func (opmeteo *openmeteoConfig) Fetch(location string, numdays int) iface.Data {
-	var ret iface.Data
+func (opmeteo *openmeteoConfig) buildURI(location string, numdays int) string {
 	var params []string
 	var loc string
-
-	if numdays <= 0 {
-		log.Fatal("Number of days less than 1 ")
-	}
 
 	if matched, err := regexp.MatchString(`^-?[0-9]*(\.[0-9]+)?,-?[0-9]*(\.[0-9]+)?$`, location); matched && err == nil {
 		s := strings.Split(location, ",")
@@ -180,8 +190,21 @@ func (opmeteo *openmeteoConfig) Fetch(location string, numdays int) iface.Data {
 	params = append(params, "hourly=temperature_2m,apparent_temperature,weather_code,wind_direction_10m")
 	params = append(params, "daily=weather_code,temperature_2m_max,apparent_temperature_max,sunrise,sunset")
 	params = append(params, fmt.Sprintf("timeformat=unixtime&forecast_days=%d", numdays))
+	if opmeteo.model != "" {
+		params = append(params, "models="+url.QueryEscape(opmeteo.model))
+	}
 
-	requri := openmeteoURI + strings.Join(params, "&")
+	return openmeteoURI + strings.Join(params, "&")
+}
+
+func (opmeteo *openmeteoConfig) Fetch(location string, numdays int) iface.Data {
+	var ret iface.Data
+
+	if numdays <= 0 {
+		log.Fatal("Number of days less than 1 ")
+	}
+
+	requri := opmeteo.buildURI(location, numdays)
 
 	res, err := http.Get(requri)
 	if err != nil {
@@ -221,6 +244,8 @@ func (opmeteo *openmeteoConfig) Fetch(location string, numdays int) iface.Data {
 	}
 	return ret
 }
+
+var _ iface.ModelBackend = (*openmeteoConfig)(nil)
 
 func init() {
 	iface.AllBackends["openmeteo"] = &openmeteoConfig{}
