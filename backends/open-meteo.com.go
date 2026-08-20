@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -86,6 +87,17 @@ type openmeteoResponse struct {
 const (
 	openmeteoURI = "https://api.open-meteo.com/v1/forecast?"
 )
+
+// openmeteoGeocodeURI is a var (not const) so tests can point it at a mock
+// server instead of the real Open-Meteo geocoding API.
+var openmeteoGeocodeURI = "https://geocoding-api.open-meteo.com/v1/search?"
+
+type openmeteoGeocodeResponse struct {
+	Results []struct {
+		Latitude  float64 `json:"latitude"`
+		Longitude float64 `json:"longitude"`
+	} `json:"results"`
+}
 
 var (
 	codemap = map[int]iface.WeatherCode{
@@ -175,16 +187,58 @@ func parseCurCond(current curCond) (ret iface.Cond) {
 
 }
 
-func (opmeteo *openmeteoConfig) buildURI(location string, numdays int) string {
-	var params []string
-	var loc string
+// geocode resolves a free-text location (e.g. "Chesapeake, VA") to
+// coordinates using Open-Meteo's free geocoding API.
+func (opmeteo *openmeteoConfig) geocode(location string) (lat, lon float64, err error) {
+	requri := openmeteoGeocodeURI + "name=" + url.QueryEscape(location) + "&count=1&format=json"
 
-	if matched, err := regexp.MatchString(`^-?[0-9]*(\.[0-9]+)?,-?[0-9]*(\.[0-9]+)?$`, location); matched && err == nil {
-		s := strings.Split(location, ",")
-		loc = fmt.Sprintf("latitude=%s&longitude=%s", s[0], s[1])
+	if opmeteo.debug {
+		log.Println("Geocoding request:", requri)
 	}
+
+	res, err := http.Get(requri)
+	if err != nil {
+		return 0, 0, fmt.Errorf("unable to geocode location: %w", err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return 0, 0, fmt.Errorf("unable to geocode location: http status %d", res.StatusCode)
+	}
+
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		return 0, 0, err
+	}
+	if opmeteo.debug {
+		log.Println("Geocoding response:", string(body))
+	}
+
+	var resp openmeteoGeocodeResponse
+	if err = json.Unmarshal(body, &resp); err != nil {
+		return 0, 0, err
+	}
+	if len(resp.Results) == 0 {
+		return 0, 0, fmt.Errorf("no location found for %q", location)
+	}
+	return resp.Results[0].Latitude, resp.Results[0].Longitude, nil
+}
+
+func (opmeteo *openmeteoConfig) buildURI(location string, numdays int) (string, error) {
+	var params []string
+
 	if len(location) > 0 {
-		params = append(params, loc)
+		if matched, err := regexp.MatchString(`^-?[0-9]*(\.[0-9]+)?,-?[0-9]*(\.[0-9]+)?$`, location); matched && err == nil {
+			s := strings.Split(location, ",")
+			params = append(params, fmt.Sprintf("latitude=%s&longitude=%s", s[0], s[1]))
+		} else {
+			lat, lon, err := opmeteo.geocode(location)
+			if err != nil {
+				return "", err
+			}
+			params = append(params, fmt.Sprintf("latitude=%s&longitude=%s",
+				strconv.FormatFloat(lat, 'f', -1, 64),
+				strconv.FormatFloat(lon, 'f', -1, 64)))
+		}
 	}
 	params = append(params, "current=temperature_2m,apparent_temperature,is_day,weather_code,wind_direction_10m")
 	params = append(params, "hourly=temperature_2m,apparent_temperature,weather_code,wind_direction_10m")
@@ -194,7 +248,7 @@ func (opmeteo *openmeteoConfig) buildURI(location string, numdays int) string {
 		params = append(params, "models="+url.QueryEscape(opmeteo.model))
 	}
 
-	return openmeteoURI + strings.Join(params, "&")
+	return openmeteoURI + strings.Join(params, "&"), nil
 }
 
 func (opmeteo *openmeteoConfig) Fetch(location string, numdays int) iface.Data {
@@ -204,7 +258,10 @@ func (opmeteo *openmeteoConfig) Fetch(location string, numdays int) iface.Data {
 		log.Fatal("Number of days less than 1 ")
 	}
 
-	requri := opmeteo.buildURI(location, numdays)
+	requri, err := opmeteo.buildURI(location, numdays)
+	if err != nil {
+		log.Fatal("Unable to resolve location: ", err)
+	}
 
 	res, err := http.Get(requri)
 	if err != nil {
